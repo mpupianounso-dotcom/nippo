@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>運転日報</title>
+<meta name="claude:search" content="緑ナンバー車両向けの運転日報の試作です。運行記録をスマホで入力し、一覧の確認とCSVコピーができます。">
+<style>
+:root{color-scheme:light;--bg:#eef1ee;--card:#fff;--ink:#17211b;--line:#b9c4bc;--plate:#14533a;--on:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#101713;--card:#19231d;--ink:#e6ece8;--line:#425047;--plate:#1f6e4e}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101713;--card:#19231d;--ink:#e6ece8;--line:#425047;--plate:#1f6e4e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+main{max-width:36rem;margin:auto;padding:1rem}
+h1{background:var(--plate);color:var(--on);border-radius:.5rem;padding:.6rem 1rem;font-size:1.4rem;margin:0 0 1rem}
+fieldset{background:var(--card);border:1px solid var(--line);border-radius:.5rem;margin:0 0 1rem;min-width:0}
+legend{font-weight:700}
+label{display:block;margin:.5rem 0;font-size:.9rem}
+input,select,textarea{display:block;width:100%;min-width:0;font:inherit;padding:.5rem;border:1px solid var(--line);border-radius:.35rem;background:var(--card);color:var(--ink)}
+button{font:inherit;font-weight:700;width:100%;padding:.8rem;border:0;border-radius:.4rem;background:var(--plate);color:var(--on);margin:.25rem 0}
+article{border-bottom:1px solid var(--line);padding:.5rem 0}
+</style></head><body><main>
+<h1>運転日報</h1>
+<details><summary>送信の設定</summary><label>送信先URL<input id="url" type="url"></label><label>合言葉<input id="key"></label><button id="set" type="button">設定を保存して同期</button></details>
+<p id="net" role="status"></p>
+<section id="pad"><p id="now" role="status"></p><div id="btns"></div></section>
+<form id="f"></form>
+<h2>保存した日報</h2><div id="list"></div>
+<button id="copy" type="button">CSVをコピー(Excelに貼り付け)</button>
+<p id="msg" role="status"></p><textarea id="out" rows="4" hidden readonly></textarea>
+</main>
+<script>
+const groups=[
+['基本',[['車両番号']]],
+['乗車者と運転時間(1〜3名)',[1,2,3].flatMap(i=>[['乗車者'+i,'text',i>1],['運転時間'+i+'(時間)','number',1],['運転時間'+i+'(分)','min',1]])],
+['作業・休憩',[['作業時間(分)','number',1],['休憩時間(分)','number',1],['ボタン記録','area',1]]],
+['運行記録',[['開始日時','datetime-local'],['開始地点'],['開始メーター(km)','number'],['経過地点','area'],['休憩・睡眠(地点と日時)','area',1],['荷待ち・荷役・附帯作業(場所と時刻)','area',1],['終了日時','datetime-local'],['終了地点'],['終了メーター(km)','number'],['交替地点と日時','text',1],['事故・遅延の概要と原因','area',1],['運行指示の内容','area',1]]]];
+const all=groups.flatMap(g=>g[1]);
+const f=document.getElementById('f'),list=document.getElementById('list');
+f.innerHTML=groups.map(([t,x])=>`<fieldset><legend>${t}</legend>`+x.map(([n,k='text',opt])=>{
+const a=`name="${n}" ${opt?'':'required'}`;
+const c=Array.isArray(k)?`<select ${a}><option value="">選択してください</option>${k.map(o=>`<option>${o}</option>`).join('')}</select>`:k=='area'?`<textarea ${a} rows="2"></textarea>`:k=='min'?`<input type="number" min="0" max="59" step="1" ${a}>`:`<input type="${k}" ${k=='number'?'min="0" step="any"':''} ${a}>`;
+return `<label>${n}${opt?'(該当時)':''}${c}</label>`}).join('')+'</fieldset>').join('')+'<button>日報を保存</button>';
+let rows=[];try{rows=JSON.parse(localStorage.getItem('nippo'))||[]}catch(e){}
+const msg=t=>document.getElementById('msg').textContent=t;
+function draw(){list.textContent=rows.length?'':'まだ日報はありません。';
+rows.slice().reverse().forEach(r=>{const a=document.createElement('article');a.textContent=`${r['開始日時'].replace('T',' ')} ${r['車両番号']} ${[1,2,3].filter(i=>r['乗車者'+i]).map(i=>`${r['乗車者'+i]}(運転${+r['運転時間'+i+'(時間)']}時間${+r['運転時間'+i+'(分)']}分)`).join('、')||r['運転者名']} 走行${r['走行距離(km)']}km`;list.append(a)})}
+f.onsubmit=e=>{e.preventDefault();const r=Object.fromEntries(new FormData(f));
+if([2,3].some(i=>!r['乗車者'+i].trim()&&(+r['運転時間'+i+'(時間)']||+r['運転時間'+i+'(分)']))){msg('運転時間を入力した乗車者の氏名を入れてください。');alertBox();return}
+const d=r['終了メーター(km)']-r['開始メーター(km)'];
+if(d<0){msg('終了メーターが開始メーターより小さいため、確認してください。');alertBox();return}
+r['走行距離(km)']=Math.round(d*10)/10;rows.push(r);enqueue({type:'report',id:uid(),row:r});
+try{localStorage.setItem('nippo',JSON.stringify(rows));msg('日報を保存しました。')}catch(x){msg('保存できませんでした。CSVをコピーして控えてください。')}
+f.reset();draw();list.scrollIntoView()};
+function alertBox(){document.getElementById('msg').scrollIntoView()}
+document.getElementById('copy').onclick=async()=>{
+const h=[...all.map(x=>x[0]),'走行距離(km)'];
+const t=[h,...rows.map(r=>h.map(k=>r[k]??''))].map(r=>r.map(v=>{v=String(v).replace(/[\t\r\n]+/g,' ');return /^[=+\-@]/.test(v)?"'"+v:v}).join('\t')).join('\n');
+try{await navigator.clipboard.writeText(t);msg('コピーしました。')}catch(e){const o=document.getElementById('out');o.hidden=false;o.value=t;o.select();msg('下の欄を選択してコピーしてください。')}};
+draw();
+var remote={};let st={log:[],names:['','','']};try{st=JSON.parse(localStorage.getItem('nippo-now'))||st}catch(e){}
+const keep=()=>{try{localStorage.setItem('nippo-now',JSON.stringify(st))}catch(e){}};
+const el=n=>f.elements[n],who=i=>st.names[i-1].trim()||'乗車者'+i;
+const label=s=>s[0]=='d'?who(+s[1])+'が運転中':{work:'作業中',rest:'休憩中',end:'終了'}[s];
+const local=t=>new Date(t-new Date(t).getTimezoneOffset()*60000).toISOString().slice(0,16);
+function calc(){const L=st.log;if(!L.length)return;const sum={};
+L.forEach((x,i)=>{if(x.s!='end')sum[x.s]=(sum[x.s]||0)+((L[i+1]?L[i+1].t:Date.now())-x.t)});
+const m=k=>Math.round((sum[k]||0)/60000);
+[1,2,3].forEach(i=>{el('運転時間'+i+'(時間)').value=Math.floor(m('d'+i)/60);el('運転時間'+i+'(分)').value=m('d'+i)%60});
+el('作業時間(分)').value=m('work');el('休憩時間(分)').value=m('rest');
+el('ボタン記録').value=L.map(x=>local(x.t).slice(11)+' '+label(x.s)).join('\n');
+el('開始日時').value=local(L[0].t);const z=L[L.length-1];el('終了日時').value=z.s=='end'?local(z.t):''}
+function pad(){const box=document.getElementById('btns');box.textContent='';const z=st.log[st.log.length-1];
+document.getElementById('now').textContent=z?local(z.t).slice(11)+'から '+label(z.s):'ボタンを押すと時間の記録を始めます。';
+const add=(text,fn)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=()=>{fn();keep();calc();pad()};box.append(b)};
+const push=s=>()=>{if(!car.value){msg('先に車両を選んでください。');alertBox();return}const t=Date.now();st.log.push({s,t});gps(label(s),t)};
+[1,2,3].forEach(i=>{if(i==1||st.names[i-1].trim())add('運転交代:'+who(i),push('d'+i))});
+add('作業',push('work'));add('休憩',push('rest'));add('終了',push('end'));
+if(z)add('直前の記録を取り消す',()=>{const x=st.log.pop();if(x)gps('取消: '+label(x.s),Date.now())})}
+[1,2,3].forEach(i=>{const x=el('乗車者'+i);x.value=st.names[i-1];x.addEventListener('input',()=>{st.names[i-1]=x.value;keep();pad()})});
+f.querySelector('button:not([type])').addEventListener('click',calc);
+f.addEventListener('reset',()=>{st={log:[],names:['','','']};keep();setTimeout(pad)});
+const car=document.createElement('select');car.name='車両番号';car.required=true;el('車両番号').replaceWith(car);
+let cars;try{cars=JSON.parse(localStorage.getItem('nippo-cars'))}catch(e){}
+cars=cars||[...new Set(rows.map(r=>r['車両番号'].trim()))];
+const fill=v=>{car.textContent='';car.add(new Option(cars.length?'選択してください':'先に車両を登録してください',''));cars.forEach(c=>car.add(new Option(c,c)));car.value=cars.includes(v)?v:''};
+const saveCars=()=>{try{localStorage.setItem('nippo-cars',JSON.stringify(cars))}catch(e){msg('車両を保存できませんでした。')}};
+const reg=document.createElement('details');reg.innerHTML='<summary>車両の登録・削除</summary><label>登録する車両番号<input></label><button type="button">車両を登録</button><button type="button">選択中の車両を削除</button><p role="status"></p>';
+car.closest('fieldset').append(reg);
+const box=reg.querySelector('input'),[addB,delB]=reg.querySelectorAll('button'),say=t=>reg.querySelector('p').textContent=t;
+addB.onclick=()=>{const v=box.value.trim();if(!v){say('車両番号を入力してください。');return}if(!cars.includes(v))cars.push(v);saveCars();fill(v);box.value='';say(v+' を登録しました。');history()};
+box.onkeydown=e=>{if(e.key=='Enter'){e.preventDefault();addB.click()}};
+let armed='';delB.onclick=()=>{const v=car.value;if(!v){say('削除する車両を選んでください。');return}if(armed!=v){armed=v;say(v+' を削除する場合は、もう一度押してください。');return}armed='';cars=cars.filter(c=>c!=v);saveCars();fill('');say(v+' を削除しました。');history()};
+fill('');
+const meter=el('開始メーター(km)'),hist=document.createElement('div');car.closest('fieldset').append(hist);
+function history(){const v=car.value.trim(),h=rows.filter(r=>r['車両番号'].trim()==v).reverse();hist.textContent='';
+if(meter.dataset.auto&&meter.value==meter.dataset.auto)meter.value='';delete meter.dataset.auto;
+if(!v)return;
+const line=(t,tag='p')=>{const p=document.createElement(tag);p.textContent=t;hist.append(p)};
+if(remote[v]!=null)line('全車共有の前回メーター:'+remote[v]+'km');
+if(!h.length){if(remote[v]!=null&&!meter.value)meter.value=meter.dataset.auto=remote[v];line('この携帯の履歴はまだありません。');return}
+line('前回の終了メーター:'+h[0]['終了メーター(km)']+'km');
+if(!meter.value)meter.value=meter.dataset.auto=remote[v]??h[0]['終了メーター(km)'];
+h.slice(0,10).forEach(r=>line(`${r['開始日時'].slice(0,10)} ${r['開始メーター(km)']}→${r['終了メーター(km)']}km(走行${r['走行距離(km)']}km)`,'article'))}
+const lastCar=()=>{if(rows.length){car.value=rows[rows.length-1]['車両番号']}history()};
+car.addEventListener('change',history);f.addEventListener('reset',()=>setTimeout(lastCar));lastCar();
+calc();pad();
+
+const read=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}};
+const write=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){msg('端末に保存できません。')}};
+const $=i=>document.getElementById(i);let queue=read('nippo-queue',[]),conf=read('nippo-conf',{url:'',key:''}),busy=false;
+$('url').value=conf.url;$('key').value=conf.key;
+function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,8)}
+function net(t){$('net').textContent=t||(queue.length?'未送信 '+queue.length+'件':'未送信はありません。')}
+function enqueue(x){queue.push(x);write('nippo-queue',queue);net();flush()}
+async function post(body){const res=await fetch(conf.url,{method:'POST',body:JSON.stringify({...body,key:conf.key})});const j=await res.json();if(!j.ok)throw Error(j.error);return j}
+async function flush(){if(busy||!conf.url||!navigator.onLine){net();return}busy=true;
+try{while(queue.length){await post(queue[0]);queue.shift();write('nippo-queue',queue)}net()}catch(e){net('送信できません(未送信 '+queue.length+'件)。通信と設定を確認してください。')}busy=false}
+async function sync(){if(!conf.url)return;await flush();try{const j=await post({type:'sync'});cars=[...new Set([...cars,...j.cars])];saveCars();const v=car.value;fill(v);remote=j.last;history()}catch(e){net('同期できません。通信と設定を確認してください。')}}
+function gps(state,t){const x={type:'event',id:uid(),time:t,car:car.value,state,people:st.names.filter(n=>n.trim()).join('、')};
+const done=extra=>enqueue({...x,...extra});
+if(!navigator.geolocation)return done({note:'GPS非対応'});
+net('現在地を取得中…');
+navigator.geolocation.getCurrentPosition(p=>done({lat:p.coords.latitude,lng:p.coords.longitude,acc:Math.round(p.coords.accuracy)}),e=>{msg('現在地を取得できませんでした。位置情報の許可を確認してください。');done({note:'位置取得失敗'})},{enableHighAccuracy:true,timeout:15000,maximumAge:30000})}
+$('set').onclick=()=>{conf={url:$('url').value.trim(),key:$('key').value.trim()};write('nippo-conf',conf);sync()};
+car.addEventListener('change',()=>{st.car=car.value;keep()});
+if(st.car){car.value=st.car;history()}
+addEventListener('online',flush);setInterval(flush,60000);net();sync();
+</script></body></html>
